@@ -8,7 +8,7 @@ libcosmic greeter for greetd, which can be run inside cosmic-comp
 
 This fork is developing administrator-configured username shortcuts for COSMIC Greeter, including directory-managed accounts. The enhancement is frontend-only and reuses the existing manual username authentication workflow. It does not change the privileged daemon, UID filtering, or PAM authorization.
 
-Development baseline: COSMIC Greeter 1.12.0 (`d01786a`). The enhancement source is carried forward unchanged from the 1.11.0 development branch, where formatting, locked workspace compilation checks and five targeted unit tests passed. The 1.12.0 dependency set has not yet been validated.
+Development baseline: COSMIC Greeter 1.12.0 (`d01786a`). The enhancement source is carried forward unchanged from the 1.11.0 development branch, where formatting, locked workspace compilation checks and five targeted unit tests passed. On 2026-12-03, commit `4061929` passed formatting, locked workspace checks and all five targeted unit tests against the 1.12.0 dependencies.
 
 ### Configuration (experimental)
 
@@ -24,7 +24,7 @@ Use a root-owned, non-group/world-writable directory and regular file (for examp
 
 ### Validation status
 
-The earlier branch remains available for historical comparison. Filesystem integration tests, isolated GUI/authentication testing, CI and Debian packaging/deployment validation are pending. Do not install on a primary workstation until these gates pass. Run the upstream mock only in an isolated test environment with fictitious credentials; it can log authentication requests and may interact with the graphics stack.
+The earlier branch remains available for historical comparison. The next milestone adds ten unprivileged filesystem tests and one explicitly ignored, privileged ownership test. These use private temporary fixtures rather than the live system configuration. The production loader still fixes the trusted owner to UID 0 and the configuration path to `/etc/cosmic-greeter/additional-display-users.conf`. The new tests and loader refactor are awaiting validation. Run `cargo test --locked --package cosmic-greeter additional_display_users_tests` as an ordinary user (the named-pipe test requires `mkfifo`). Run the ignored ownership test only in an isolated privileged test environment using an already-built test executable. Isolated GUI/authentication testing, CI and Debian packaging/deployment validation remain pending. Do not install on a primary workstation until these gates pass. Run the upstream mock only in an isolated test environment with fictitious credentials; it can log authentication requests and may interact with the graphics stack.
 
 The original COSMIC Greeter project remains credited to System76 and its contributors, and the existing GPL-3.0-only licensing is retained.
 
