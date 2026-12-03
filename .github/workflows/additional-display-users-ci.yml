@@ -1,0 +1,101 @@
+name: Additional Display Users CI
+
+on:
+  push:
+    branches:
+      - lab/additional-display-users-1.12.0
+
+permissions:
+  contents: read
+
+concurrency:
+  group: additional-display-users-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 at workflow creation
+        with:
+          persist-credentials: false
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential libclang-dev libdav1d-dev libinput-dev \
+            libpam-dev libwayland-dev libxkbcommon-dev pkg-config
+          command -v mkfifo
+          df -h .
+
+      - name: Install exact Rust toolchain
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt
+          rustc +1.95.0 --version
+          cargo +1.95.0 --version
+          git log -1 --format='%H %s'
+          sha256sum Cargo.lock
+
+      - name: Formatting
+        run: cargo +1.95.0 fmt --all -- --check
+
+      - name: Locked workspace check
+        run: cargo +1.95.0 check --locked --workspace --jobs 4
+
+      - name: Build test executable as ordinary user
+        run: |
+          cargo +1.95.0 test --locked --package cosmic-greeter --lib \
+            --jobs 4 --no-run --message-format=json > "$RUNNER_TEMP/test-build.jsonl"
+          python3 - "$RUNNER_TEMP/test-build.jsonl" >> "$GITHUB_ENV" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          binaries = set()
+          for line in pathlib.Path(sys.argv[1]).read_text().splitlines():
+              message = json.loads(line)
+              if (
+                  message.get("reason") == "compiler-artifact"
+                  and message.get("profile", {}).get("test")
+                  and "lib" in message.get("target", {}).get("kind", [])
+                  and message.get("executable")
+              ):
+                  binaries.add(message["executable"])
+          if len(binaries) != 1:
+              raise SystemExit(f"Expected one library test executable, found {len(binaries)}")
+          binary = pathlib.Path(binaries.pop()).resolve(strict=True)
+          if not binary.is_relative_to(pathlib.Path.cwd().resolve() / "target"):
+              raise SystemExit("Test executable outside expected build directory")
+          print(f"GREETER_TEST_BINARY={binary}")
+          PY
+
+      - name: Unprivileged parser and filesystem tests
+        run: |
+          test "$(id -u)" -ne 0
+          timeout 180s "$GREETER_TEST_BINARY" additional_display_users_tests --nocapture |
+            tee "$RUNNER_TEMP/unprivileged-tests.log"
+          grep -F 'test result: ok. 15 passed; 0 failed; 1 ignored;' "$RUNNER_TEMP/unprivileged-tests.log"
+
+      - name: Real ownership test in disposable hosted VM
+        run: |
+          # Only the already-built test executable runs with elevated privileges.
+          # No Cargo or live /etc configuration changes as root.
+          sudo -n timeout 60s "$GREETER_TEST_BINARY" --ignored --exact \
+            greeter::additional_display_users_tests::filesystem_real_root_ownership_policy --nocapture |
+            tee "$RUNNER_TEMP/ownership-test.log"
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/ownership-test.log"
+
+      - name: Verify source integrity
+        run: |
+          git diff --exit-code
+          test -z "$(git status --porcelain)"
