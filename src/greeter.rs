@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 // Additional Display Users enhancement (2026)
-// Project Lead: G. Scott Wells (SavvyMac)
+// Project Lead: G. Scott Wells
 // Developed under: Savvy Mac Systems, LLC
 // Attribution applies to this enhancement, not the original COSMIC Greeter.
 
