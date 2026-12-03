@@ -91,36 +91,53 @@ fn append_display_users(usernames: &mut Vec<(String, String)>, contents: &str) {
     }
 }
 
-fn is_admin_owned(uid: u32, mode: u32) -> bool {
-    uid == 0 && mode & 0o022 == 0
+fn is_trusted_owned(uid: u32, mode: u32, trusted_uid: u32) -> bool {
+    uid == trusted_uid && mode & 0o022 == 0
 }
 
 fn load_additional_display_users(usernames: &mut Vec<(String, String)>) {
+    load_display_users_from(
+        usernames,
+        std::path::Path::new(ADDITIONAL_DISPLAY_USERS_PATH),
+        0,
+    );
+}
+
+// The production caller fixes both the path and trusted owner. Parameters let
+// tests exercise the same filesystem checks without root or changes to /etc.
+fn load_display_users_from(
+    usernames: &mut Vec<(String, String)>,
+    path: &std::path::Path,
+    trusted_uid: u32,
+) {
     use std::io::Read;
     use std::os::unix::fs::MetadataExt;
 
     // /etc is the trusted system configuration root. Require a real, root-owned
     // subdirectory with no group or other write permission.
-    let Ok(directory) = fs::symlink_metadata("/etc/cosmic-greeter") else {
+    let Some(parent) = path.parent() else {
         return;
     };
-    if !directory.is_dir() || !is_admin_owned(directory.uid(), directory.mode()) {
+    let Ok(directory) = fs::symlink_metadata(parent) else {
+        return;
+    };
+    if !directory.is_dir() || !is_trusted_owned(directory.uid(), directory.mode(), trusted_uid) {
         return;
     }
 
     // Do not follow symlinks or open special files. With the parent directory
     // protected, an unprivileged user cannot replace the validated entry.
-    let Ok(metadata) = fs::symlink_metadata(ADDITIONAL_DISPLAY_USERS_PATH) else {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
         return;
     };
     if !metadata.is_file()
-        || !is_admin_owned(metadata.uid(), metadata.mode())
+        || !is_trusted_owned(metadata.uid(), metadata.mode(), trusted_uid)
         || metadata.len() > MAX_DISPLAY_USERS_BYTES as u64
     {
         return;
     }
 
-    let Ok(file) = fs::File::open(ADDITIONAL_DISPLAY_USERS_PATH) else {
+    let Ok(file) = fs::File::open(path) else {
         return;
     };
     // Confirm that the opened file is the same regular file we checked.
@@ -128,7 +145,7 @@ fn load_additional_display_users(usernames: &mut Vec<(String, String)>) {
         return;
     };
     if !opened.is_file()
-        || !is_admin_owned(opened.uid(), opened.mode())
+        || !is_trusted_owned(opened.uid(), opened.mode(), trusted_uid)
         || opened.dev() != metadata.dev()
         || opened.ino() != metadata.ino()
         || opened.len() > MAX_DISPLAY_USERS_BYTES as u64
@@ -150,14 +167,196 @@ fn load_additional_display_users(usernames: &mut Vec<(String, String)>) {
 mod additional_display_users_tests {
     use super::*;
 
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    // Each test owns a private directory. Never use the live configuration.
+    struct Fixture {
+        root: PathBuf,
+        directory: PathBuf,
+        path: PathBuf,
+        owner: u32,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let root = loop {
+                let index = NEXT.fetch_add(1, Ordering::Relaxed);
+                let path = std::env::temp_dir().join(format!(
+                    "cosmic-greeter-display-users-{}-{index}",
+                    std::process::id()
+                ));
+                match fs::DirBuilder::new().mode(0o700).create(&path) {
+                    Ok(()) => break path,
+                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(err) => panic!("cannot create test fixture: {err}"),
+                }
+            };
+            let directory = root.join("config");
+            fs::DirBuilder::new().mode(0o700).create(&directory).unwrap();
+            let owner = fs::metadata(&directory).unwrap().uid();
+            let path = directory.join("additional-display-users.conf");
+            Self {
+                root,
+                directory,
+                path,
+                owner,
+            }
+        }
+
+        fn write(&self, data: &[u8]) {
+            fs::write(&self.path, data).unwrap();
+            fs::set_permissions(&self.path, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+
+        fn load_with_owner(&self, owner: u32) -> Vec<(String, String)> {
+            let mut users = vec![("local".into(), "Local User".into())];
+            load_display_users_from(&mut users, &self.path, owner);
+            users
+        }
+
+        fn assert_rejected(&self) {
+            assert_eq!(
+                self.load_with_owner(self.owner),
+                vec![("local".into(), "Local User".into())]
+            );
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.root).expect("cannot clean test fixture");
+        }
+    }
+
+    #[test]
+    fn filesystem_missing_config_preserves_users() {
+        let fixture = Fixture::new();
+        fixture.assert_rejected();
+        fs::remove_dir(&fixture.directory).unwrap();
+        fixture.assert_rejected();
+    }
+
+    #[test]
+    fn filesystem_valid_config_appends_shortcuts() {
+        let fixture = Fixture::new();
+        fixture.write(b"alice@example.com\nlocal\nalice@example.com\n");
+        assert_eq!(
+            fixture.load_with_owner(fixture.owner),
+            vec![
+                ("local".into(), "Local User".into()),
+                ("alice@example.com".into(), "alice@example.com".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn filesystem_rejects_untrusted_directory_owner() {
+        let fixture = Fixture::new();
+        fixture.write(b"alice@example.com\n");
+        assert_eq!(
+            fixture.load_with_owner(fixture.owner ^ 1),
+            vec![("local".into(), "Local User".into())]
+        );
+    }
+
+    #[test]
+    fn filesystem_rejects_writable_file() {
+        let fixture = Fixture::new();
+        fixture.write(b"alice@example.com\n");
+        for mode in [0o664, 0o646] {
+            fs::set_permissions(&fixture.path, fs::Permissions::from_mode(mode)).unwrap();
+            fixture.assert_rejected();
+        }
+    }
+
+    #[test]
+    fn filesystem_rejects_writable_directory() {
+        let fixture = Fixture::new();
+        fixture.write(b"alice@example.com\n");
+        for mode in [0o770, 0o707] {
+            fs::set_permissions(&fixture.directory, fs::Permissions::from_mode(mode)).unwrap();
+            fixture.assert_rejected();
+        }
+    }
+
+    #[test]
+    fn filesystem_rejects_symlink_file() {
+        let fixture = Fixture::new();
+        let target = fixture.root.join("target");
+        fs::write(&target, b"alice@example.com\n").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+        symlink(target, &fixture.path).unwrap();
+        fixture.assert_rejected();
+    }
+
+    #[test]
+    fn filesystem_rejects_symlink_directory() {
+        let fixture = Fixture::new();
+        fixture.write(b"alice@example.com\n");
+        let target = fixture.root.join("target");
+        fs::rename(&fixture.directory, &target).unwrap();
+        symlink(target, &fixture.directory).unwrap();
+        fixture.assert_rejected();
+    }
+
+    #[test]
+    fn filesystem_rejects_non_regular_file() {
+        let fixture = Fixture::new();
+        fs::create_dir(&fixture.path).unwrap();
+        fixture.assert_rejected();
+        fs::remove_dir(&fixture.path).unwrap();
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fixture.path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        fixture.assert_rejected();
+    }
+
+    #[test]
+    fn filesystem_rejects_invalid_utf8() {
+        let fixture = Fixture::new();
+        fixture.write(b"alice@example.com\n\xff");
+        fixture.assert_rejected();
+    }
+
+    #[test]
+    fn filesystem_rejects_oversized_file() {
+        let fixture = Fixture::new();
+        let mut data = b"alice@example.com\n".to_vec();
+        data.resize(MAX_DISPLAY_USERS_BYTES + 1, b'x');
+        fixture.write(&data);
+        fixture.assert_rejected();
+    }
+
+    // Run only in an isolated privileged test environment, using the already
+    // built test executable. Do not run Cargo as root on a workstation.
+    #[test]
+    #[ignore = "requires root-owned fixtures and chown in an isolated environment"]
+    fn filesystem_real_root_ownership_policy() {
+        let fixture = Fixture::new();
+        assert_eq!(fixture.owner, 0, "requires root");
+        fixture.write(b"alice@example.com\n");
+        assert_eq!(fixture.load_with_owner(0).len(), 2);
+        std::os::unix::fs::chown(&fixture.path, Some(65534), None).unwrap();
+        fixture.assert_rejected();
+        std::os::unix::fs::chown(&fixture.path, Some(0), None).unwrap();
+        assert_eq!(fixture.load_with_owner(0).len(), 2);
+        std::os::unix::fs::chown(&fixture.directory, Some(65534), None).unwrap();
+        fixture.assert_rejected();
+    }
+
     #[test]
     fn requires_root_ownership_and_no_group_or_other_write() {
-        assert!(is_admin_owned(0, 0o644));
-        assert!(is_admin_owned(0, 0o755));
-        assert!(!is_admin_owned(1000, 0o644));
-        assert!(!is_admin_owned(0, 0o664));
-        assert!(!is_admin_owned(0, 0o646));
-        assert!(!is_admin_owned(0, 0o777));
+        assert!(is_trusted_owned(0, 0o644, 0));
+        assert!(is_trusted_owned(0, 0o755, 0));
+        assert!(!is_trusted_owned(1000, 0o644, 0));
+        assert!(!is_trusted_owned(0, 0o664, 0));
+        assert!(!is_trusted_owned(0, 0o646, 0));
+        assert!(!is_trusted_owned(0, 0o777, 0));
     }
 
     #[test]
