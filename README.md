@@ -1,6 +1,17 @@
 # cosmic-greeter
 libcosmic greeter for greetd, which can be run inside cosmic-comp
 
+## Additional Display Users — development fork
+
+**Project Lead:** G. Scott Wells (SavvyMac)  
+**Developed under:** Savvy Mac Systems, LLC
+
+This fork is developing administrator-configured username shortcuts for COSMIC Greeter, including directory-managed accounts. The enhancement is frontend-only and reuses the existing manual username authentication workflow. It does not change the privileged daemon, UID filtering, or PAM authorization.
+
+Development baseline: COSMIC Greeter 1.11.0 (`20af063`). Status: experimental; compilation, runtime testing and deployment validation pending.
+
+The original COSMIC Greeter project remains credited to System76 and its contributors, and the existing GPL-3.0-only licensing is retained.
+
 ## Development
 
 This project uses [just](https://github.com/casey/just) as a command runner.
