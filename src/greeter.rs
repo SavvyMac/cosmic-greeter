@@ -63,8 +63,7 @@ use crate::fl;
 
 // Administrator-configured username shortcuts are display entries, not an
 // authentication allowlist. Do not resolve accounts or read their home directories.
-const ADDITIONAL_DISPLAY_USERS_PATH: &str =
-    "/etc/cosmic-greeter/additional-display-users.conf";
+const ADDITIONAL_DISPLAY_USERS_PATH: &str = "/etc/cosmic-greeter/additional-display-users.conf";
 const MAX_DISPLAY_USERS_BYTES: usize = 16 * 1024;
 const MAX_ADDITIONAL_DISPLAY_USERS: usize = 64;
 
@@ -153,7 +152,10 @@ mod additional_display_users_tests {
     #[test]
     fn rejects_oversized_configuration() {
         let mut users = Vec::new();
-        let contents = format!("alice@example.com\n#{}", "x".repeat(MAX_DISPLAY_USERS_BYTES));
+        let contents = format!(
+            "alice@example.com\n#{}",
+            "x".repeat(MAX_DISPLAY_USERS_BYTES)
+        );
         append_display_users(&mut users, &contents);
         assert!(users.is_empty());
     }
@@ -975,9 +977,10 @@ impl App {
                     // Keep the selected identity visible above its authentication prompt.
                     if !self.entering_name
                         && self.selected_username.data_idx.is_none()
-                        && self.usernames.iter().any(|(name, _)| {
-                            name == &self.selected_username.username
-                        })
+                        && self
+                            .usernames
+                            .iter()
+                            .any(|(name, _)| name == &self.selected_username.username)
                     {
                         column = column.push(
                             widget::container(widget::text::title4(
