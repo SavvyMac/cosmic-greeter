@@ -195,7 +195,10 @@ mod additional_display_users_tests {
                 }
             };
             let directory = root.join("config");
-            fs::DirBuilder::new().mode(0o700).create(&directory).unwrap();
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&directory)
+                .unwrap();
             let owner = fs::metadata(&directory).unwrap().uid();
             let path = directory.join("additional-display-users.conf");
             Self {
