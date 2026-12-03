@@ -1,6 +1,11 @@
 // Copyright 2023 System76 <info@system76.com>
 // SPDX-License-Identifier: GPL-3.0-only
 
+// Additional Display Users enhancement (2026)
+// Project Lead: G. Scott Wells (SavvyMac)
+// Developed under: Savvy Mac Systems, LLC
+// Attribution applies to this enhancement, not the original COSMIC Greeter.
+
 mod ipc;
 
 use crate::wayland::{self, WaylandUpdate};
