@@ -56,6 +56,114 @@ use zbus::{Connection, proxy};
 use crate::common::{self, Common, DEFAULT_MENU_ITEM_HEIGHT, MAX_WIDTH};
 use crate::fl;
 
+// Administrator-configured username shortcuts are display entries, not an
+// authentication allowlist. Do not resolve accounts or read their home directories.
+const ADDITIONAL_DISPLAY_USERS_PATH: &str =
+    "/etc/cosmic-greeter/additional-display-users.conf";
+const MAX_DISPLAY_USERS_BYTES: usize = 16 * 1024;
+const MAX_ADDITIONAL_DISPLAY_USERS: usize = 64;
+
+fn append_display_users(usernames: &mut Vec<(String, String)>, contents: &str) {
+    if contents.len() > MAX_DISPLAY_USERS_BYTES {
+        return;
+    }
+
+    let mut added = 0;
+    for line in contents.lines() {
+        let name = line.trim();
+        if added >= MAX_ADDITIONAL_DISPLAY_USERS {
+            break;
+        }
+        if name.is_empty()
+            || name.starts_with('#')
+            || name.len() > 256
+            || !name.bytes().all(|b| b.is_ascii_graphic())
+            || usernames.iter().any(|(existing, _)| existing == name)
+        {
+            continue;
+        }
+        usernames.push((name.to_owned(), name.to_owned()));
+        added += 1;
+    }
+}
+
+fn load_additional_display_users(usernames: &mut Vec<(String, String)>) {
+    use std::io::Read;
+
+    // The configuration and its parent directory must be administrator-owned.
+    // Missing, unreadable, non-regular or oversized files leave the normal list intact.
+    let Ok(metadata) = fs::metadata(ADDITIONAL_DISPLAY_USERS_PATH) else {
+        return;
+    };
+    if !metadata.is_file() || metadata.len() > MAX_DISPLAY_USERS_BYTES as u64 {
+        return;
+    }
+    let Ok(file) = fs::File::open(ADDITIONAL_DISPLAY_USERS_PATH) else {
+        return;
+    };
+    let mut contents = String::new();
+    if file
+        .take((MAX_DISPLAY_USERS_BYTES + 1) as u64)
+        .read_to_string(&mut contents)
+        .is_ok()
+    {
+        append_display_users(usernames, &contents);
+    }
+}
+
+#[cfg(test)]
+mod additional_display_users_tests {
+    use super::*;
+
+    #[test]
+    fn appends_literal_usernames_without_duplicates() {
+        let mut users = vec![("local".into(), "Local User".into())];
+        append_display_users(
+            &mut users,
+            "# comment\n\n local \n alice@example.com \nalice@example.com\n",
+        );
+        assert_eq!(
+            users,
+            vec![
+                ("local".into(), "Local User".into()),
+                ("alice@example.com".into(), "alice@example.com".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_entries_and_accepts_literal_domain_separator() {
+        let mut users = Vec::new();
+        let contents = format!(
+            "bad user\nbad\tuser\nbad\0user\nnonascii-é\n{}\nEXAMPLE\\alice\n",
+            "a".repeat(257)
+        );
+        append_display_users(&mut users, &contents);
+        assert_eq!(
+            users,
+            vec![("EXAMPLE\\alice".into(), "EXAMPLE\\alice".into())]
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_configuration() {
+        let mut users = Vec::new();
+        let contents = format!("alice@example.com\n#{}", "x".repeat(MAX_DISPLAY_USERS_BYTES));
+        append_display_users(&mut users, &contents);
+        assert!(users.is_empty());
+    }
+
+    #[test]
+    fn limits_additional_entries() {
+        let mut users = vec![("local".into(), "Local User".into())];
+        let contents = (0..100)
+            .map(|i| format!("user{i}@example.com\n"))
+            .collect::<String>();
+        append_display_users(&mut users, &contents);
+        assert_eq!(users.len(), 1 + MAX_ADDITIONAL_DISPLAY_USERS);
+    }
+}
+
 static USERNAME_ID: LazyLock<iced::id::Id> = LazyLock::new(|| iced::id::Id::new("username-id"));
 
 #[proxy(
@@ -858,6 +966,22 @@ impl App {
                             );
                         }
                     }
+                    // A configured username has no UserData or personalized icon.
+                    // Keep the selected identity visible above its authentication prompt.
+                    if !self.entering_name
+                        && self.selected_username.data_idx.is_none()
+                        && self.usernames.iter().any(|(name, _)| {
+                            name == &self.selected_username.username
+                        })
+                    {
+                        column = column.push(
+                            widget::container(widget::text::title4(
+                                &self.selected_username.username,
+                            ))
+                            .width(Length::Fill)
+                            .align_x(Alignment::Center),
+                        );
+                    }
                     if self.entering_name {
                         column = column.push(
                             widget::text_input(
@@ -1155,6 +1279,7 @@ impl cosmic::Application for App {
             .iter()
             .map(|x| (x.name.clone(), x.full_name.clone()))
             .collect();
+        load_additional_display_users(&mut usernames);
         usernames.sort_by(|a, b| a.1.cmp(&b.1));
 
         let last_user = flags.greeter_config.last_user.as_ref();
