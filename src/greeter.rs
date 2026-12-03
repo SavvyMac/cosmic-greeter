@@ -91,20 +91,51 @@ fn append_display_users(usernames: &mut Vec<(String, String)>, contents: &str) {
     }
 }
 
+fn is_admin_owned(uid: u32, mode: u32) -> bool {
+    uid == 0 && mode & 0o022 == 0
+}
+
 fn load_additional_display_users(usernames: &mut Vec<(String, String)>) {
     use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
 
-    // The configuration and its parent directory must be administrator-owned.
-    // Missing, unreadable, non-regular or oversized files leave the normal list intact.
-    let Ok(metadata) = fs::metadata(ADDITIONAL_DISPLAY_USERS_PATH) else {
+    // /etc is the trusted system configuration root. Require a real, root-owned
+    // subdirectory with no group or other write permission.
+    let Ok(directory) = fs::symlink_metadata("/etc/cosmic-greeter") else {
         return;
     };
-    if !metadata.is_file() || metadata.len() > MAX_DISPLAY_USERS_BYTES as u64 {
+    if !directory.is_dir() || !is_admin_owned(directory.uid(), directory.mode()) {
         return;
     }
+
+    // Do not follow symlinks or open special files. With the parent directory
+    // protected, an unprivileged user cannot replace the validated entry.
+    let Ok(metadata) = fs::symlink_metadata(ADDITIONAL_DISPLAY_USERS_PATH) else {
+        return;
+    };
+    if !metadata.is_file()
+        || !is_admin_owned(metadata.uid(), metadata.mode())
+        || metadata.len() > MAX_DISPLAY_USERS_BYTES as u64
+    {
+        return;
+    }
+
     let Ok(file) = fs::File::open(ADDITIONAL_DISPLAY_USERS_PATH) else {
         return;
     };
+    // Confirm that the opened file is the same regular file we checked.
+    let Ok(opened) = file.metadata() else {
+        return;
+    };
+    if !opened.is_file()
+        || !is_admin_owned(opened.uid(), opened.mode())
+        || opened.dev() != metadata.dev()
+        || opened.ino() != metadata.ino()
+        || opened.len() > MAX_DISPLAY_USERS_BYTES as u64
+    {
+        return;
+    }
+
     let mut contents = String::new();
     if file
         .take((MAX_DISPLAY_USERS_BYTES + 1) as u64)
@@ -118,6 +149,16 @@ fn load_additional_display_users(usernames: &mut Vec<(String, String)>) {
 #[cfg(test)]
 mod additional_display_users_tests {
     use super::*;
+
+    #[test]
+    fn requires_root_ownership_and_no_group_or_other_write() {
+        assert!(is_admin_owned(0, 0o644));
+        assert!(is_admin_owned(0, 0o755));
+        assert!(!is_admin_owned(1000, 0o644));
+        assert!(!is_admin_owned(0, 0o664));
+        assert!(!is_admin_owned(0, 0o646));
+        assert!(!is_admin_owned(0, 0o777));
+    }
 
     #[test]
     fn appends_literal_usernames_without_duplicates() {
