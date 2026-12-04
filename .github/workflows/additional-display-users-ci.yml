@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - lab/additional-display-users-1.12.0
+      - 'lab/additional-display-users-1.12.0-v*'
 
 permissions:
   contents: read
