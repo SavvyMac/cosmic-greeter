@@ -7,9 +7,17 @@ This changelog tracks the enhancement, not upstream COSMIC releases. Milestone n
 
 ## Unreleased
 
-- Complete local-account and Other user authentication regression tests, explicit invalid-password rejection, background comparison and reboot validation.
-- Investigate ADU-001 without expanding privileged user discovery.
+- Investigate ADU-001 and optional per-user Greeter backgrounds without expanding privileged user discovery.
+- Verify manual Other user authentication, deliberate invalid-password rejection and reboot persistence in a future controlled test.
 - Verify rollback execution and prepare a reproducible distribution build before upstream submission.
+
+## Package v0.3.1 — Upstream maintenance and local acceptance (2026-12-04)
+
+- Integrated upstream 1.12.0 revision `28c79aa`, including the missing-session fallback fix; preserved the existing frontend-only enhancement and dependency lockfile.
+- Local optimized build and regression checks passed; [hosted CI run 47256931865](https://github.com/SavvyMac/cosmic-greeter/actions/runs/47256931865) passed including the real-root-ownership test on a disposable runner.
+- Reconstructed and verified the local Debian frontend package `1.12.0~1796251867~26.04~28c79aa+sms.adu.0.3.1`. Installed with the corresponding unmodified upstream daemon package. Existing authentication configuration, compositor and frontend package hold were preserved.
+- Operator confirmed successful graphical login for two directory accounts and a local recovery account. Rollback artifacts retained and checksum verified; actual rollback and reboot were not exercised during acceptance.
+- Validated source: `8c18839d1a9067e7b4a674dfe53d9be338e87d23`. This is a locally accepted maintenance package, not an official distribution release. The historical v0.4.0 heading below refers to the earlier development milestone for package v0.3.0, not a personalization feature release.
 
 ## v0.4.0 — Physical workstation deployment and initial validation (2026-12-03)
 
